@@ -1,14 +1,11 @@
 export const metadata = {
   title: "API · Dividends",
   description: "Distribution history for a tokenized asset.",
+  lastReviewed: "2026-07-09",
   canonical: "/docs/api/dividends",
 };
 
 # Dividends
-
-<CalloutBox variant="note">
-Replace <code>$API_BASE_URL</code> in examples with your configured API base URL (see <a href="/docs/api/overview">API Overview</a>).
-</CalloutBox>
 
 <ApiEndpoint method="GET" path="/assets/:id/dividends" description="Distribution history for an asset, newest ledger first." />
 
@@ -32,12 +29,13 @@ creation ledger (newest first).
 | `distributed` | string | Claimed so far, base units (`i128`) |
 | `claimed_percent` | number | 0–100 (2 dp) |
 | `completed` | boolean | `true` once fully claimed |
+| `snapshot_ledger` | number | Ledger at creation |
 | `created_at_ledger` | number | |
 
 **Example**
 
 ```bash
-curl $API_BASE_URL/assets/1/dividends
+curl http://localhost:8080/assets/1/dividends
 ```
 
 ```json
@@ -50,12 +48,44 @@ curl $API_BASE_URL/assets/1/dividends
     "distributed": "25000000000",
     "claimed_percent": 25.0,
     "completed": false,
+    "snapshot_ledger": 3510000,
     "created_at_ledger": 3510000
   }
 ]
 ```
 
 An asset with no distributions returns an empty array `[]`.
+
+**TypeScript example**
+
+```ts
+const API_BASE_URL = process.env.API_BASE_URL ?? "http://localhost:8080";
+
+interface Distribution {
+  id: number;
+  asset_token: string;
+  payment_token: string;
+  total_amount: string; // i128, payment token base units
+  distributed: string; // i128, payment token base units
+  claimed_percent: number;
+  completed: boolean;
+  snapshot_ledger: number;
+  created_at_ledger: number;
+}
+
+async function fetchDividends(assetId: number): Promise<Distribution[]> {
+  const res = await fetch(`${API_BASE_URL}/assets/${assetId}/dividends`);
+  if (!res.ok) {
+    throw new Error(`Dividends request failed: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+const distributions = await fetchDividends(1);
+for (const d of distributions) {
+  console.log(`#${d.id} ${d.claimed_percent}% claimed${d.completed ? " (complete)" : ""}`);
+}
+```
 
 **Errors**
 

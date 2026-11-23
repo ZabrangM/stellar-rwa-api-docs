@@ -29,6 +29,14 @@ adding a new documentation page — is fair game in `docs/`.
 - **Use the components.** `CalloutBox`, `ApiEndpoint`, and fenced code blocks keep
   pages consistent. See existing pages for patterns.
 - **Update navigation.** If you add a page, add it to `docs/components/nav.ts`.
+- **Keep `lastReviewed` current.** Every `page.mdx` exports a `lastReviewed`
+  date (`"YYYY-MM-DD"`, UTC) in its `metadata` object, set to the date the
+  page's content was last checked against the deployed contracts and API —
+  not the date of an unrelated wording fix. Bump it whenever you verify or
+  correct the page's examples. New pages must set it from the start. A CI
+  script (`docs/scripts/check-last-reviewed.mjs`) fails the build once a
+  page's `lastReviewed` is older than the staleness threshold, so stale pages
+  surface automatically.
 
 ## Local setup
 
@@ -38,11 +46,66 @@ This monorepo contains two independent projects with separate toolchains:
 
 ```bash
 cd docs
-npm install
+npm ci
 npm run dev      # http://localhost:3000
-npm run build    # must pass before you open a PR
-npm run lint     # Check for style issues
+npm run lint     # ESLint — catches style and import issues
+npm run build    # Next.js production build — must pass before you open a PR
 ```
+
+#### Local CI checks
+
+Before pushing, run the two checks that CI will run on your PR:
+
+**1. MDX sample checker**
+
+```bash
+cd docs
+npm run check:mdx-samples
+```
+
+This extracts every fenced `ts`, `tsx`, `js`, `jsx`, `python`, `go`, `json`, and
+`sh`/`bash` code block from `.mdx` files under `docs/app/` and verifies that each
+one parses. It checks **syntax only** — it does not run the samples, resolve
+imports, or type-check them. Blocks fenced as `rust` or other languages are
+skipped. Run this any time you add or change an example.
+
+**2. Production build**
+
+```bash
+cd docs
+npm run build
+```
+
+A passing build confirms that all MDX pages compile, internal links resolve, and
+Next.js can generate the static site. This is the same command CI runs; a PR
+cannot be merged if it fails.
+
+Both commands are referenced from `docs/CONTRIBUTING-DOCS.md`, which also covers
+adding pages and updating navigation.
+
+#### Search index
+
+`docs/lib/search-index.json` is a **generated artifact** — do not edit it by
+hand. It is produced by `docs/scripts/build-search-index.mjs`, which scans every
+`.mdx` file under `docs/app/docs/` and writes the index used by the site search.
+
+The index is rebuilt automatically:
+
+- `npm run build` runs it first via the `prebuild` script, and
+- `npm run dev` regenerates it as part of the dev workflow.
+
+If you **add, rename, or remove a page**, run the generator explicitly so the
+committed index stays current:
+
+```bash
+cd docs
+npm run build:search   # regenerate docs/lib/search-index.json only
+# or
+npm run build          # full build, which also regenerates the index
+```
+
+Commit the updated `docs/lib/search-index.json` alongside your page changes.
+=======
 
 ### API (Rust) — Maintainer-only
 

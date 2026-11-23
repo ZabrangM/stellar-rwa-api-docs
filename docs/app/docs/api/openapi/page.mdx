@@ -1,0 +1,61 @@
+export const metadata = {
+  title: "API · OpenAPI Specification",
+  description: "Machine-readable OpenAPI 3 specification covering every v1 route of the Stellar RWA API.",
+  canonical: "/docs/api/openapi",
+  lastReviewed: "2026-09-26",
+};
+
+# OpenAPI specification
+
+<LastReviewed date={metadata.lastReviewed} />
+
+The v1 surface is described by an OpenAPI 3 document, served by the docs site at
+[`/openapi-v1.yaml`](/openapi-v1.yaml). It lists `/`, `/version`, `/health`,
+`/metrics` and every route under `/v1`, and can be fed to client generators or
+contract-testing tools.
+
+The spec source lives at `docs/public/openapi-v1.yaml` and is linted in CI by the
+`OpenAPI` workflow on every change.
+
+## Which spec is authoritative
+
+`openapi-v1.yaml` is the authoritative spec for the current API. Use it for client
+generation and contract tests.
+
+The repo also ships `docs/public/openapi.json`, an older unversioned spec. It is
+**not** a second API surface. It documents routes without the `/v1` prefix (such as
+`/assets` and `/stats`) from before data routes were nested under `/v1`, plus one
+`/v1/events` path. It is kept for two reasons:
+
+- Rust tests read its `components.schemas` (for example `Distribution`) to check that
+  the API's serialized shapes match the documented schema.
+- Existing consumers may still point at it.
+
+Do not generate new clients from `openapi.json`. Its paths do not match the live `/v1`
+routes.
+
+### Deprecation path for `openapi.json`
+
+1. **Now:** this page is the reference. New schema work goes into `openapi-v1.yaml`.
+2. **Next:** move the schemas that tests depend on (`Distribution`, `Stats`) into
+   `openapi-v1.yaml` under `components.schemas`. Point the tests in
+   `api/tests/api_responses.rs` and `api/src/routes/stats.rs` at that file.
+3. **Then:** mark `openapi.json` as deprecated in its `info.description` and link it to
+   this page.
+4. **Finally:** delete `openapi.json` and the remaining references to it in a release
+   listed in the [API Changelog](/docs/changelog).
+
+## Error responses
+
+Every error response in the spec references the shared error body schema. The
+canonical shape — fields, types, and examples — is documented once at
+[Error Responses](/docs/api/errors); the OpenAPI schema mirrors it, so treat that
+page as the source of truth when generating clients or writing contract tests.
+
+## What to read next
+
+- [API Overview](/docs/api/overview) — endpoint conventions, versioning policy, and error shapes.
+- [Error Responses](/docs/api/errors) — the canonical shared error body shape referenced by the spec.
+- [Integration Guide](/docs/integration) — generate a typed SDK client from the OpenAPI spec.
+- [Getting Started](/docs/getting-started) — run the API locally and make your first requests.
+- [API Changelog](/docs/changelog) — track changes to the documented API surface.

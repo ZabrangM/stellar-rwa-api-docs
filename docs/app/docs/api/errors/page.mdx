@@ -1,0 +1,132 @@
+export const metadata = {
+  title: "API · Error Bodies",
+  description: "The single JSON error shape returned by every route of the Stellar RWA API, with the full list of error codes.",
+  canonical: "/docs/api/errors",
+  lastReviewed: "2026-11-21",
+};
+
+# Error Bodies
+
+<LastReviewed date={metadata.lastReviewed} />
+
+This page is the single canonical reference for the error response shape of the
+Stellar RWA API. Every other page links here instead of restating the shape.
+
+## The shape
+
+Every error response, from any route or from the server itself, has the same
+JSON shape and an `application/json` content type:
+
+```json
+{
+  "error": "not_found",
+  "message": "no asset with id 999"
+}
+```
+
+| Field | Type | Unit | Nullable | Description |
+|-------|------|------|----------|-------------|
+| `error` | string | — | No | Stable, machine-readable code. Branch on this. |
+| `message` | string | — | No | Human-readable explanation. Do not parse it. |
+
+The body contains these two fields plus `request_id`, which matches the
+`X-Request-Id` response header. Headers such as `Retry-After` are preserved on
+the response.
+
+The shape is enforced centrally (`api/src/routes/error_body.rs`): every error
+path is normalized to it, including
+
+- router-level `404` (unknown route) and `405` (method not allowed) responses,
+- query-string and path-parameter rejections (`400`),
+- request timeouts (`408`) and request-body size limits (`413`),
+- the per-IP rate limiter (`429`),
+- `/metrics` bearer-token auth failures (`401`),
+- unexpected server errors (`500`) and unavailability (`503`).
+
+## Error codes
+
+| HTTP status | `error` | When |
+|-------------|---------|------|
+| `400` | `bad_request` | Malformed query string or path parameter |
+| `400` | `invalid_parameter` | A `?fields=` value names an unknown field; `message` lists the available fields |
+| `401` | `unauthorized` | `/metrics` called without a valid bearer token |
+| `404` | `not_found` | Unknown asset, distribution or route |
+| `405` | `method_not_allowed` | Any method other than `GET` |
+| `408` | `request_timeout` | The request exceeded the server timeout |
+| `413` | `payload_too_large` | The request body exceeded the size limit |
+| `429` | `too_many_requests` | The per-IP rate limit was exceeded |
+| `500` | `internal_server_error` | Unexpected server error |
+| `503` | `service_unavailable` | The service cannot answer right now |
+
+`GET /health` is a status report rather than an error: it returns its own JSON
+status document, with a `503` status while the snapshot is stale.
+
+## Invalid field selection
+
+When a `?fields=` value names a field the endpoint does not expose, the
+response is a `400` with the `invalid_parameter` code. The `message` lists the
+fields that are available, so a client can correct the request:
+
+```json
+{
+  "error": "invalid_parameter",
+  "message": "unknown field \"symbl\"; available fields: id, symbol, name, issuer, status"
+}
+```
+
+See [Field Selection](/docs/api/field-selection) for the full syntax and
+per-endpoint examples.
+
+## Rate limiting (429)
+
+When a client IP has spent its token bucket, the API returns
+`429 Too Many Requests`. The rate limiter produces a plain-text rejection, and
+the normalize middleware (`api/src/routes/error_body.rs`) rewrites it into the
+shared body. The limiter's headers are kept:
+
+```http
+HTTP/1.1 429 Too Many Requests
+content-type: application/json
+retry-after: 1
+x-ratelimit-after: 1
+
+{
+  "error": "too_many_requests",
+  "message": "Too Many Requests! Wait for 1s"
+}
+```
+
+- `error` is always `too_many_requests`. Branch on this code, not on `message`.
+- `retry-after` and `x-ratelimit-after` carry the same value: the wait until
+  the next token, in **whole seconds, rounded down**. No other `X-RateLimit-*`
+  headers are sent.
+- `Retry-After` is listed in `Access-Control-Expose-Headers`, so browser
+  clients can read it with `res.headers.get("Retry-After")`.
+
+<CalloutBox variant="tip">
+On a `429`, wait at least `Retry-After` seconds before retrying. With the default
+refill of one token every 200 ms, `Retry-After` can be `0`, so treat any value
+below `1` as one second. If a retry is throttled again, back off exponentially
+with jitter and cap the delay. Do not retry in a tight loop: every rejected
+request still draws from the same per-IP bucket.
+</CalloutBox>
+
+The limits and their env vars are listed in
+[Rate Limits & Caching](/docs/api/rate-limits).
+
+## Request IDs
+
+JSON error bodies include a `request_id` field with the same value as the
+`X-Request-Id` response header. Successful responses do not include it. See
+[Request IDs](/docs/api/request-ids) for how ids are supplied or generated and
+how to use them in support requests.
+
+## What to read next
+
+- [API Overview](/docs/api/overview) — endpoint list, conventions, and the error-body format.
+- [Field Selection](/docs/api/field-selection) — partial responses and the `invalid_parameter` error.
+- [Request IDs](/docs/api/request-ids) — the `X-Request-Id` header and the `request_id` field in error bodies.
+- [API · Health & Indexer Lag](/docs/api/health) — the `503` condition explained.
+- [Rate Limits & Caching](/docs/api/rate-limits) — the `429` response and backoff guidance.
+- [Common Errors](/docs/api/common-errors) — troubleshooting scenarios with full responses and fixes.
+- [Integration Guide](/docs/integration) — how to handle errors in TypeScript client code.

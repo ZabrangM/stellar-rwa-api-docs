@@ -1,14 +1,11 @@
 export const metadata = {
   title: "API · Compliance",
   description: "Non-PII compliance summary for a tokenized asset.",
+  lastReviewed: "2026-07-09",
   canonical: "/docs/api/compliance",
 };
 
 # Compliance
-
-<CalloutBox variant="note">
-Replace <code>$API_BASE_URL</code> in examples with your configured API base URL (see <a href="/docs/api/overview">API Overview</a>).
-</CalloutBox>
 
 <ApiEndpoint method="GET" path="/assets/:id/compliance" description="Aggregate compliance summary — counts only, no addresses." />
 
@@ -26,7 +23,7 @@ Returns an aggregate view of an asset's KYC allowlist. It deliberately exposes
 | Field | Type | Notes |
 |-------|------|-------|
 | `total_records` | number | Addresses ever added to the allowlist |
-| `approved` | number | Stored KYC status is `Approved` — **not** the same as currently passing `is_allowed` |
+| `approved` | number | Currently passing `is_allowed` |
 | `suspended` | number | |
 | `rejected` | number | |
 | `pending` | number | |
@@ -36,7 +33,7 @@ Returns an aggregate view of an asset's KYC allowlist. It deliberately exposes
 **Example**
 
 ```bash
-curl $API_BASE_URL/assets/1/compliance
+curl http://localhost:8080/assets/1/compliance
 ```
 
 ```json
@@ -64,18 +61,15 @@ how many approvals carry expiries — without publishing who they are. The
 per-address KYC records live only on-chain and in the issuer's own tooling.
 </CalloutBox>
 
-<CalloutBox variant="warning" title="Stored status vs. the enforced gate">
-`approved` (and the other status counts) reflect each record's **stored**
-`status` field, not the on-chain `is_allowed` check the compliance contract
-actually enforces at transfer time. A record can be counted as `approved`
-here while `is_allowed` would reject it — for example an approval that has
-expired (`expires_at` in the past) or one whose `jurisdiction` has since been
-blocked via `is_jurisdiction_blocked`. Use `with_expiry` together with the
-current time, and cross-reference `jurisdictions` against the contract's
-blocked-jurisdiction list, if you need a true count of holders currently
-permitted to transact. Do not treat `approved` as that number on its own.
-</CalloutBox>
-
 The `jurisdictions` breakdown reflects the `jurisdiction` field of each KYC record.
 Combined with the contract's `is_jurisdiction_blocked`, it helps issuers audit
 their geographic exposure. See the [Compliance Guide](/docs/compliance-guide#jurisdiction-restrictions).
+
+**Backing contract**
+
+This summary is derived from the compliance contract's KYC allowlist. The
+`approved` count corresponds to records passing the contract's `is_allowed`
+check, and the `jurisdictions` breakdown reads each record's `jurisdiction`
+field alongside `is_jurisdiction_blocked`. See the
+[Compliance contract reference](/docs/contracts/compliance) for the full set of
+functions and their semantics.

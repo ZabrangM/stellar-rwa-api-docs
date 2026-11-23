@@ -7,6 +7,17 @@
 
 use serde::Serialize;
 
+/// A recent contract event emitted by the indexer.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct Event {
+    pub id: u64,
+    pub contract: String,
+    pub event_type: String,
+    pub ledger: u32,
+    pub timestamp: Option<String>,
+    pub data: serde_json::Value,
+}
+
 /// A tokenized real-world asset, joined from the registry entry and the token
 /// contract metadata.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -33,6 +44,18 @@ pub struct Asset {
     pub created_at_ledger: u32,
     /// Ledger number at which this asset was last successfully indexed.
     pub indexed_at_ledger: u32,
+    /// Ledger number at which the dividend distributions for this asset were
+    /// last actually read from the chain.
+    ///
+    /// Unlike `indexed_at_ledger` (which advances every poll cycle),
+    /// `dividends_indexed_at_ledger` only advances when the
+    /// `DIVIDEND_CACHE_TTL` window expires and a fresh RPC call is made.
+    /// If this value lags behind `indexed_at_ledger` by more than the
+    /// poll interval, dividends are being served from the cache.
+    ///
+    /// `None` when the asset has never had its dividends successfully fetched
+    /// (e.g. the very first poll after startup, or after a long outage).
+    pub dividends_indexed_at_ledger: Option<u32>,
     /// Non-null when the most recent per-asset index attempt failed.  The
     /// global fields on [`Stats`] still reflect the last successful full
     /// refresh; this tells consumers which individual assets may be stale.
@@ -47,6 +70,50 @@ pub struct Holder {
     pub balance: String,
     /// Share of total supply, 0–100 with two decimals.
     pub share_percent: f64,
+}
+
+/// A single asset holding by an address across all assets.
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressHolding {
+    pub address: String,
+    pub asset_id: u64,
+    pub asset_name: String,
+    pub symbol: String,
+    pub balance: String,
+    pub share_percent: f64,
+}
+
+/// The raw on-chain KYC record for one address within one asset's compliance
+/// contract. Persisted in the snapshot so routes can derive `allowed` without
+/// an extra RPC call.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct ComplianceRecord {
+    /// KYC status string, e.g. `"Approved"`, `"Suspended"`, `"Rejected"`, `"Pending"`.
+    pub status: String,
+    /// ISO jurisdiction code from the on-chain record.
+    pub jurisdiction: String,
+    /// Ledger-based expiry (`expires_at` field). `0` means no expiry set.
+    pub expires_at: u32,
+}
+
+/// Compliance status for a single address within an asset.
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressCompliance {
+    pub address: String,
+    pub asset_id: u64,
+    pub asset_name: String,
+    pub symbol: String,
+    pub balance: String,
+    /// KYC status string from the on-chain record (`"Approved"`, `"Suspended"`, etc.).
+    /// `"none"` when the address is unknown to this asset's compliance contract.
+    pub status: String,
+    /// `true` when `status == "Approved"`, the record has not expired at the
+    /// latest indexed ledger, and the record's jurisdiction is not blocked.
+    pub allowed: bool,
+    /// ISO jurisdiction code, `null` when the address is unknown.
+    pub jurisdiction: Option<String>,
+    /// Ledger at which approval expires; `null` if no expiry or unknown address.
+    pub expires_at: Option<u32>,
 }
 
 /// Aggregate, non-PII summary of an asset's compliance allowlist.

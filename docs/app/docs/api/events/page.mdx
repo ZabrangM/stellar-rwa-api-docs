@@ -1,0 +1,246 @@
+export const metadata = {
+  title: "API · Events",
+  description: "Recent contract events emitted by the indexer.",
+  canonical: "/docs/api/events",
+  lastReviewed: "2026-11-21",
+};
+
+# Events
+
+<LastReviewed date={metadata.lastReviewed} />
+
+The API exposes a compact event stream for clients that need to react to state changes without polling the full asset list. The payload is a JSON array ordered newest-first.
+
+<ApiEndpoint method="GET" path="/v1/events" description="Most recent contract events captured by the indexer.">
+
+```bash
+curl "$API_BASE_URL/v1/events?limit=20"
+```
+
+```json
+[
+  {
+    "id": 42,
+    "contract": "CDL...",
+    "event_type": "Transfer",
+    "ledger": 3514152,
+    "timestamp": "2026-07-09T08:43:12.101772791+00:00",
+    "data": {
+      "from": "GA...",
+      "to": "GB...",
+      "amount": "100"
+    }
+  }
+]
+```
+
+**Field selection:**
+
+Use the `fields` query parameter to return only the event fields you need. See [Field Selection](/docs/api/field-selection) for the full syntax.
+
+```bash
+curl "$API_BASE_URL/v1/events?limit=20&fields=id,event_type,ledger"
+```
+
+```json
+[
+  {
+    "id": 42,
+    "event_type": "Transfer",
+    "ledger": 3514152
+  }
+]
+```
+
+Requesting a field that does not exist on `Event` returns a `400` error with code `invalid_parameter`:
+
+```json
+{
+  "error": "invalid_parameter",
+  "message": "Unknown field: 'foo'"
+}
+```
+
+</ApiEndpoint>
+
+**Response schema** (`Event`, per event):
+
+| Field | Type | Unit | Nullable | Description |
+|-------|------|------|----------|-------------|
+| `id` | integer | Event id | No | Indexer-assigned event id |
+| `contract` | string | — | No | Contract address that emitted the event |
+| `event_type` | string | — | No | Event name |
+| `ledger` | integer | Ledger sequence | No | Ledger containing the event |
+| `timestamp` | string | RFC 3339 timestamp | Yes | JSON `null` when the ledger timestamp is unavailable |
+| `data` | JSON value | — | No | Raw event payload |
+
+Each event includes the contract address, event name, ledger, timestamp (when available), and the raw payload emitted by the contract.
+
+## Ordering and pagination
+
+**Ordering.** The response is sorted newest-first: descending by `ledger`, then descending by `id` within the same ledger. The order is applied by this API's indexer, not passed through from Soroban RPC. The indexer polls Soroban RPC `getEvents` every 10 seconds. RPC returns events oldest-first, and the indexer merges each new batch into its buffer and re-sorts the whole buffer on every poll.
+
+**No cursor.** `limit` is the only paging parameter. It defaults to `50`, and values above `200` are capped at `200` rather than rejected. The endpoint has no `cursor` or offset parameter and sends no `Link` header. If you pass `cursor`, it is silently ignored. Every request returns the newest `limit` events from an in-memory buffer that holds at most 200 events. You cannot page further back than that buffer.
+
+**Stability across polls.** Results are not a stable page. Each successful indexer poll (at most every 10 seconds) adds new events to the front of the list, and once the buffer is full the oldest events drop off the end. The same request can therefore return different events from one poll to the next. Keep these limits in mind:
+
+- **Responses are fixed between polls.** Two responses with the same `ETag` (`"ledger-<n>"`, the last indexed ledger) have identical bodies. A failed RPC cycle keeps the previous list unchanged, so the buffer never shrinks or empties because of an RPC error.
+- **`id` is not a unique key.** The indexer takes `id` from the leading segment of the RPC event id, so several events (for example the items of one `batch_*` call) can share the same `id` and `ledger`. To track your position, use `ledger` as a high-water mark, not `id`.
+- **Events can be missed.** If more events land between two of your polls than the buffer holds, the overflow is gone and cannot be fetched again. The buffer is also in memory only, so it starts empty after a restart. If you need complete history, read Soroban RPC `getEvents` directly, which serves events only within the RPC node's retention window.
+
+**Polling example.** Each indexer poll ingests whole ledgers, so a ledger high-water mark is enough to pick out only the events you have not seen yet:
+
+```bash
+# Poll 1: take the newest events and note the highest ledger seen
+curl -i "$API_BASE_URL/v1/events?limit=200"
+# HTTP/1.1 200 OK
+# ETag: "ledger-3514160"
+# [ { "id": 42, "ledger": 3514152, ... }, { "id": 41, "ledger": 3514150, ... } ]
+#   -> store LAST_LEDGER=3514152 and ETAG='"ledger-3514160"'
+
+# Poll 2 (10 seconds or more later): send the ETag back
+curl -i -H 'If-None-Match: "ledger-3514160"' "$API_BASE_URL/v1/events?limit=200"
+# HTTP/1.1 304 Not Modified   -> nothing new; keep your state
+# or HTTP/1.1 200 OK with a new ETag -> keep only events with ledger > LAST_LEDGER
+```
+
+```ts
+let lastLedger = 0;
+let etag: string | null = null;
+
+async function poll() {
+  const res = await fetch(`${API_BASE_URL}/v1/events?limit=200`, {
+    headers: etag ? { "If-None-Match": etag } : {},
+  });
+  if (res.status === 304) return [];
+  etag = res.headers.get("ETag");
+  const events: Array<{ id: number; ledger: number }> = await res.json();
+  const fresh = events.filter((e) => e.ledger > lastLedger);
+  // If every returned event is new and the page is full, older new events were lost.
+  if (lastLedger > 0 && events.length === 200 && fresh.length === events.length) {
+    console.warn("Event buffer rolled past your last poll; some events were missed.");
+  }
+  if (events.length > 0) lastLedger = Math.max(lastLedger, events[0].ledger);
+  return fresh.reverse(); // oldest-first for processing
+}
+```
+
+<CalloutBox variant="note" title="Pagination guarantees at a glance">
+Order: newest-first by `ledger`, then `id`. Page size: `limit`, default 50, capped at 200. Cursor: none, and `cursor` and `Link` are not supported. Stability: bodies are identical for the same `ETag`, the list changes after each successful 10-second indexer poll, and the 200-event window rolls forward, so poll often enough and use `ledger` as your high-water mark.
+</CalloutBox>
+
+## Worked example
+
+The following script fetches the latest events from the current Testnet deployment and prints a compact summary. To poll for new events, see [Ordering and pagination](#ordering-and-pagination). The amount table below shows how to convert `Transfer` amounts using the token's decimals.
+
+```bash
+# Set the base URL for the current Testnet deployment
+export API_BASE_URL="https://api.testnet.example.com"
+
+# Fetch the first page of events
+curl -s "$API_BASE_URL/v1/events?limit=5" | jq .
+```
+
+```ts
+const API_BASE_URL = process.env.API_BASE_URL ?? "https://api.testnet.example.com";
+
+async function fetchEvents(limit = 20) {
+  const res = await fetch(`${API_BASE_URL}/v1/events?limit=${limit}`);
+  if (!res.ok) {
+    throw new Error(`Events request failed: ${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+const events = await fetchEvents(5);
+for (const event of events) {
+  console.log(`#${event.id} ${event.event_type} @ ledger ${event.ledger}`);
+}
+```
+
+<CalloutBox variant="tip" title="Verify against Testnet">
+Run the snippet above with `API_BASE_URL` pointed at the current Testnet deployment. A successful response returns a JSON array of events (possibly empty on a fresh deployment or right after a restart), newest first.
+</CalloutBox>
+
+**Event payload amount units:**
+
+Amounts inside `data` depend on the contract and event type, in accordance with the [contracts specification](/docs/contracts/asset-token):
+
+| Event type | Amount field | Unit / Base | Conversion |
+|---|---|---|---|
+| `Transfer`, `Mint`, `Burn` | `data.amount` | Asset token base units (`i128` string) | `Number(BigInt(data.amount)) / 10 ** token.decimals` |
+| `Valuation` | `data.new_valuation` | USD cents (`i128` string) | `Number(BigInt(data.new_valuation)) / 100` |
+| Dividend `created` | `data.total_amount` | Payment token base units (`i128` string) | `Number(BigInt(data.total_amount)) / 10 ** payment_token.decimals` |
+| Dividend `claim` | `data.amount` | Payment token base units (`i128` string) | `Number(BigInt(data.amount)) / 10 ** payment_token.decimals` |
+
+<CalloutBox variant="tip" title="Event amount conversion example">
+```ts
+// For a Transfer event with amount = "100" and token decimals = 2:
+const rawAmount = BigInt(event.data.amount);
+const displayAmount = Number(rawAmount) / (10 ** 2);
+// => 1.00 token
+```
+</CalloutBox>
+
+## Errors
+
+Every error response uses the shared two-field body shape:
+
+```json
+{
+  "error": "invalid_limit",
+  "message": "limit must be between 1 and 100"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `error` | string | Stable, machine-readable error code |
+| `message` | string | Human-readable description of the problem |
+
+See [Errors](/docs/api/errors) for the canonical error shape, the full list of codes, and the HTTP status codes each one maps to.
+
+**Event types by entry point:**
+
+The indexer records one event per state-changing contract entry point. The table below maps the current contract surface to the `event_type` values you will see on this endpoint. See the [Asset Token Contract](/docs/contracts/asset-token) and [Dividends](/docs/contracts/dividend) references for the full entry-point definitions.
+
+| Entry point | `event_type` | Notes |
+|---|---|---|
+| `transfer`, `transfer_from` | `Transfer` | SEP-41 token transfer; `data.amount` in asset base units |
+| `mint` | `Mint` | SEP-41 issuance; `data.amount` in asset base units |
+| `burn`, `burn_from` | `Burn` | SEP-41 redemption; `data.amount` in asset base units |
+| `approve`, `allowance` | `Approve` | SEP-41 allowance update; `data.amount` in asset base units |
+| `batch_transfer`, `batch_mint`, `batch_burn` | `Transfer`, `Mint`, `Burn` | One event per item in the batch, sharing the same `ledger` |
+| `set_valuation` | `Valuation` | `data.new_valuation` in USD cents |
+| `set_min_holding_period` | `MinHoldingPeriodUpdated` | `data.min_holding_period` in seconds |
+| `transfer_admin`, `accept_admin`, `renounce_admin` | `AdminTransferInitiated`, `AdminTransferred`, `AdminRenounced` | Two-step admin handover |
+| `create_dividend` | `created` | `data.total_amount` in payment token base units |
+| `claim_dividend` | `claim` | `data.amount` in payment token base units |
+| `set_dividend_deadline` | `DividendDeadlineUpdated` | `data.deadline` is a ledger sequence |
+| `reclaim_dividend` | `DividendReclaimed` | `data.amount` in payment token base units |
+| `cancel_dividend` | `DividendCancelled` | `data.dividend_id` identifies the cancelled dividend |
+
+<CalloutBox variant="note" title="Batch operations">
+Batch entry points emit one event per item rather than a single aggregate event. Filter by `event_type` and group by `ledger` to reconstruct a batch.
+</CalloutBox>
+
+## Glossary
+
+New to Stellar or this API? These terms appear throughout the page:
+
+- **Ledger sequence** — a monotonically increasing integer identifying a ledger (a batch of transactions) on the Stellar network. Higher numbers are more recent. See [Time & Ledgers](/docs/time-and-ledgers).
+- **RFC 3339 timestamp** — the standard date/time string format used for `timestamp`, e.g. `2026-07-09T08:43:12.101772791+00:00`.
+- **`i128`** — a 128-bit signed integer. Soroban contracts encode large amounts as `i128`; the API serializes them as decimal strings so no precision is lost in JSON.
+- **Base units** — the smallest indivisible unit of a token. Divide by `10 ** decimals` to get the human-readable amount (e.g. a token with 2 decimals stores `100` base units as `1.00`).
+- **SEP-41** — the Stellar token interface standard that defines `transfer`, `mint`, `burn`, and `approve` entry points.
+- **Entry point** — a callable contract function. Each state-changing entry point emits one event.
+- **High-water mark** — the highest `ledger` a client has already processed. This endpoint has no cursor, so clients poll and keep only events whose `ledger` is above their mark. See [Ordering and pagination](#ordering-and-pagination).
+
+## What to read next
+
+- [API Overview](/docs/api/overview) — conventions, caching, and the full endpoint list.
+- [Ordering and pagination](#ordering-and-pagination) — ordering, the 200-event window, and how to poll without a cursor.
+- [Asset Token Contract](/docs/contracts/asset-token) — the event topics emitted by `transfer`, `mint`, and `burn`.
+- [Dividends](/docs/contracts/dividend) — the `created`, `claim`, and dividend lifecycle events.
+- [Rate Limits & Caching](/docs/api/rate-limits) — ETag support on the events endpoint.
+- [Time & Ledgers](/docs/time-and-ledgers) — understand `ledger` values in event payloads.
